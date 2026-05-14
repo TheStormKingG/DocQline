@@ -136,26 +136,6 @@ const ProductTour: React.FC<ProductTourProps> = ({
     const steps: TourStep[] = [];
     let stepIndex = 0;
 
-    // Step 0: Clear Queue (always start fresh)
-    steps.push({
-      target: '[data-tour="customer-join"]',
-      title: 'Starting Fresh',
-      content: 'We are clearing the queue so the tour begins with a clean slate.',
-      placement: 'bottom',
-      view: 'customer',
-      action: async (trackAction) => {
-        // Clear all tickets
-        if (onClearAllTickets) {
-          onClearAllTickets();
-          await new Promise(resolve => setTimeout(resolve, 300));
-        }
-        // Ensure we're in customer view
-        if (onSetView) onSetView('customer');
-        if (onSetCurrentCustomer) onSetCurrentCustomer(null);
-        await new Promise(resolve => setTimeout(resolve, 300));
-      }
-    });
-
     // Step 1: Patient Check-in
     steps.push({
       target: '[data-tour="customer-join"]',
@@ -489,20 +469,23 @@ const ProductTour: React.FC<ProductTourProps> = ({
   }, [tickets, branchId, onAddTicket, onUpdateStatus, onSetView, onSetCurrentCustomer, onRemoveTicket, onClearAllTickets, onReorderQueueNumbers, currentCustomerId]);
 
   const startTour = async () => {
-    console.log('[Tour] Starting tour');
+    console.log('[Tour] Starting tour — clearing queue silently');
     setShowWelcomeModal(false);
     setIsRunning(true);
     setCurrentStep(0);
-    // Clear any previous step actions
     stepActionsRef.current.clear();
-    // Reset to customer view and clear any current customer
+    setTourCustomerId(null);
+
+    // Silent cleanup — previously a visible "Starting Fresh" tooltip
+    if (onClearAllTickets) {
+      onClearAllTickets();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
     if (onSetView) onSetView('customer');
     if (onSetCurrentCustomer) onSetCurrentCustomer(null);
-    // Scroll to top to ensure elements are visible
+
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    // Reduced wait time
     await new Promise(resolve => setTimeout(resolve, 600));
-    // Start first step
     await goToStep(0, false);
   };
 
