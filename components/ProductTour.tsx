@@ -100,6 +100,10 @@ const ProductTour: React.FC<ProductTourProps> = ({
   const tooltipRef = useRef<HTMLDivElement>(null);
   // Track actions performed in each step for undo
   const stepActionsRef = useRef<Map<number, { type: string; data: any; undo: () => Promise<void> }[]>>(new Map());
+  // True while a goToStep is in flight. Ignore additional clicks / scheduled
+  // advances until the current navigation settles. Prevents a cascade where
+  // each missing target triggers an auto-skip that races with user clicks.
+  const isAdvancingRef = useRef<boolean>(false);
 
   // Check if tour should be shown on first load
   useEffect(() => {
@@ -491,150 +495,142 @@ const ProductTour: React.FC<ProductTourProps> = ({
   };
 
   const goToStep = async (stepIndex: number, isBackward: boolean = false) => {
-    if (stepIndex < 0 || stepIndex >= filteredSteps.length) {
-      finishTour();
+    if (isAdvancingRef.current) {
+      console.log('[Tour] goToStep ignored — navigation already in flight');
       return;
     }
-
-    const step = filteredSteps[stepIndex];
-    
-    console.log(`[Tour] Step ${stepIndex + 1}/${filteredSteps.length}: ${step.title}`, {
-      target: step.target,
-      view: step.view,
-      currentView,
-      isBackward
-    });
-
-    // If going backward, undo actions from current step first
-    if (isBackward && stepIndex < currentStep) {
-      const actionsToUndo = stepActionsRef.current.get(currentStep);
-      if (actionsToUndo) {
-        console.log(`[Tour] Undoing ${actionsToUndo.length} actions from step ${currentStep + 1}`);
-        for (const action of actionsToUndo.reverse()) {
-          try {
-            await action.undo();
-          } catch (error) {
-            console.error('[Tour] Undo action failed:', error);
-          }
-        }
-        stepActionsRef.current.delete(currentStep);
-        // Wait for undo to complete
-        await new Promise(resolve => setTimeout(resolve, 200));
-      }
-    }
-
-    // Switch view first if needed (reduced wait time)
-    if (step.view && step.view !== currentView && onSetView) {
-      onSetView(step.view);
-      // Reduced wait time for view switch
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-
-    // Execute action if present (after view switch) - only if going forward
-    if (step.action && !isBackward) {
-      try {
-        // Track actions for this step
-        const stepActions: Array<{ type: string; data: any; undo: () => Promise<void> }> = [];
-        // Create a function to get latest tickets (will be called when action executes)
-        const getLatestTickets = () => tickets; // This will use the latest tickets from props
-        const trackAction = (action: { type: string; data: any; undo: () => Promise<void> }) => {
-          // Wrap undo to ensure it has access to latest tickets
-          const wrappedUndo = async () => {
-            // Create a new undo function that will use latest tickets when called
-            const currentTickets = getLatestTickets(); // Get latest tickets when undo is called
-            if (action.type === 'create_ticket' && onRemoveTicket) {
-              const ticket = currentTickets.find(t =>
-                t.name === action.data.name && t.phone === action.data.phone
-              );
-              if (ticket) {
-                onRemoveTicket(ticket.id);
-              }
-              if (onSetCurrentCustomer) onSetCurrentCustomer(null);
-            } else if (action.type === 'create_multiple_tickets' && onRemoveTicket) {
-              const customerTickets = currentTickets.filter(t =>
-                t.name.startsWith('Patient ') && /^Patient \d+$/.test(t.name)
-              );
-              for (const ticket of customerTickets) {
-                onRemoveTicket(ticket.id);
-                await new Promise(resolve => setTimeout(resolve, 30));
-              }
-            } else if (action.type === 'update_statuses' && onUpdateStatus) {
-              for (const change of action.data.changes) {
-                onUpdateStatus(change.id, change.oldStatus, 'system', 'Tour: Revert status');
-                await new Promise(resolve => setTimeout(resolve, 30));
-              }
-            } else if (action.type === 'promote_customer') {
-              if (onUpdateStatus) {
-                onUpdateStatus(action.data.customerId, action.data.oldStatus, 'system', 'Tour: Revert promotion');
-              }
-              if (onSetCurrentCustomer) {
-                // Restore previous current customer or clear it
-                if (action.data.oldCurrentCustomer !== undefined && action.data.oldCurrentCustomer !== null) {
-                  onSetCurrentCustomer(action.data.oldCurrentCustomer);
-                } else {
-                  onSetCurrentCustomer(null);
-                }
-              }
-            } else if (action.type === 'start_service' && onUpdateStatus) {
-              onUpdateStatus(action.data.customerId, action.data.oldStatus, 'teller', 'Tour: Revert service start');
-            } else {
-              // Fallback to original undo
-              await action.undo();
-            }
-          };
-          stepActions.push({ ...action, undo: wrappedUndo });
-        };
-        await step.action(trackAction);
-        // Store actions for undo
-        if (stepActions.length > 0) {
-          stepActionsRef.current.set(stepIndex, stepActions);
-        }
-        if (step.waitForAction) {
-          // Reduced wait time
-          await new Promise(resolve => setTimeout(resolve, 300));
-        }
-      } catch (error) {
-        console.error('[Tour] Action failed:', error);
-      }
-    }
-
-    setCurrentStep(stepIndex);
-    
-    // Reduced wait time for DOM update
-    await new Promise(resolve => setTimeout(resolve, 100));
-    
-    // Find target element - try multiple times (reduced wait time)
-    let targetElement = document.querySelector(step.target);
-    let attempts = 0;
-    const maxAttempts = stepIndex === 0 ? 8 : 4; // Reduced attempts
-    while (!targetElement && attempts < maxAttempts) {
-      await new Promise(resolve => setTimeout(resolve, 150));
-      targetElement = document.querySelector(step.target);
-      attempts++;
-    }
-    
-    if (!targetElement) {
-      // Element not found - for step 1, don't skip, just log warning
-      if (stepIndex === 0) {
-        console.warn(`[Tour] Step 1: Element not found after ${attempts} attempts, but continuing anyway`, step.target);
-        // Still show the tooltip even if element not found for step 1
-      } else {
-        console.warn(`[Tour] Step ${stepIndex + 1}: Element not found after ${attempts} attempts, skipping`, step.target);
-        setTimeout(() => goToStep(stepIndex + 1, false), 300);
+    isAdvancingRef.current = true;
+    try {
+      if (stepIndex < 0 || stepIndex >= filteredSteps.length) {
+        finishTour();
         return;
       }
-    }
 
-    // Scroll element into view (use requestAnimationFrame for smoother transition)
-    if (targetElement) {
+      const step = filteredSteps[stepIndex];
+
+      console.log(`[Tour] Step ${stepIndex + 1}/${filteredSteps.length}: ${step.title}`, {
+        target: step.target,
+        view: step.view,
+        currentView,
+        isBackward
+      });
+
+      // If going backward, undo actions from the step we're leaving first
+      if (isBackward && stepIndex < currentStep) {
+        const actionsToUndo = stepActionsRef.current.get(currentStep);
+        if (actionsToUndo) {
+          console.log(`[Tour] Undoing ${actionsToUndo.length} actions from step ${currentStep + 1}`);
+          for (const action of actionsToUndo.reverse()) {
+            try {
+              await action.undo();
+            } catch (error) {
+              console.error('[Tour] Undo action failed:', error);
+            }
+          }
+          stepActionsRef.current.delete(currentStep);
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+      }
+
+      // Switch view if needed
+      if (step.view && step.view !== currentView && onSetView) {
+        onSetView(step.view);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+
+      // Execute action (Task 2.3 will allow this on backward nav too)
+      if (step.action && !isBackward) {
+        try {
+          const stepActions: Array<{ type: string; data: any; undo: () => Promise<void> }> = [];
+          const getLatestTickets = () => tickets;
+          const trackAction = (action: { type: string; data: any; undo: () => Promise<void> }) => {
+            const wrappedUndo = async () => {
+              const currentTickets = getLatestTickets();
+              if (action.type === 'create_ticket' && onRemoveTicket) {
+                const ticket = currentTickets.find(t =>
+                  t.name === action.data.name && t.phone === action.data.phone
+                );
+                if (ticket) onRemoveTicket(ticket.id);
+                if (onSetCurrentCustomer) onSetCurrentCustomer(null);
+              } else if (action.type === 'create_multiple_tickets' && onRemoveTicket) {
+                const customerTickets = currentTickets.filter(t =>
+                  t.name.startsWith('Patient ') && /^Patient \d+$/.test(t.name)
+                );
+                for (const ticket of customerTickets) {
+                  onRemoveTicket(ticket.id);
+                  await new Promise(resolve => setTimeout(resolve, 30));
+                }
+              } else if (action.type === 'update_statuses' && onUpdateStatus) {
+                for (const change of action.data.changes) {
+                  onUpdateStatus(change.id, change.oldStatus, 'system', 'Tour: Revert status');
+                  await new Promise(resolve => setTimeout(resolve, 30));
+                }
+              } else if (action.type === 'promote_customer') {
+                if (onUpdateStatus) {
+                  onUpdateStatus(action.data.customerId, action.data.oldStatus, 'system', 'Tour: Revert promotion');
+                }
+                if (onSetCurrentCustomer) {
+                  if (action.data.oldCurrentCustomer !== undefined && action.data.oldCurrentCustomer !== null) {
+                    onSetCurrentCustomer(action.data.oldCurrentCustomer);
+                  } else {
+                    onSetCurrentCustomer(null);
+                  }
+                }
+              } else if (action.type === 'start_service' && onUpdateStatus) {
+                onUpdateStatus(action.data.customerId, action.data.oldStatus, 'teller', 'Tour: Revert service start');
+              } else {
+                await action.undo();
+              }
+            };
+            stepActions.push({ ...action, undo: wrappedUndo });
+          };
+          await step.action(trackAction);
+          if (stepActions.length > 0) {
+            stepActionsRef.current.set(stepIndex, stepActions);
+          }
+          if (step.waitForAction) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+          }
+        } catch (error) {
+          console.error('[Tour] Action failed:', error);
+        }
+      }
+
+      setCurrentStep(stepIndex);
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // Find target element with retries
+      let targetElement = document.querySelector(step.target);
+      let attempts = 0;
+      const maxAttempts = stepIndex === 0 ? 8 : 4;
+      while (!targetElement && attempts < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        targetElement = document.querySelector(step.target);
+        attempts++;
+      }
+
+      if (!targetElement) {
+        // CHANGED: do NOT cascade to next step. Show the tooltip centered without
+        // a spotlight and let the user decide to Next / Back / Skip.
+        console.warn(`[Tour] Step ${stepIndex + 1}: Target not found, showing centered tooltip`, step.target);
+        if (overlayRef.current) overlayRef.current.style.clipPath = '';
+        if (tooltipRef.current) {
+          const tw = tooltipRef.current.offsetWidth;
+          const th = tooltipRef.current.offsetHeight;
+          tooltipRef.current.style.top = `${Math.max(20, (window.innerHeight - th) / 2)}px`;
+          tooltipRef.current.style.left = `${Math.max(20, (window.innerWidth - tw) / 2)}px`;
+        }
+        return;
+      }
+
       requestAnimationFrame(() => {
         targetElement!.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
-      
-      // Position tooltip (reduced delay)
       setTimeout(() => {
         positionTooltip(targetElement!, step.placement || 'bottom');
       }, 100);
+    } finally {
+      isAdvancingRef.current = false;
     }
   };
 
