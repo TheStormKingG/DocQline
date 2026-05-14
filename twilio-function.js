@@ -1,34 +1,37 @@
 /**
  * DocQline — Twilio Serverless Function
- * ─────────────────────────────────────
- * Deploy this inside the Twilio Console:
- *   Console → Develop → Functions & Assets → Services
- *   → Create Service "docqline-notify" → Add Function "/send-whatsapp"
- *   → Paste this code → Save → Deploy All
- *
- * After deploying, copy the function URL (looks like:
- *   https://docqline-notify-XXXX.twil.io/send-whatsapp
- * ) and paste it as VITE_TWILIO_FUNCTION_URL in your .env file.
- *
- * The sandbox FROM number is: whatsapp:+14155238886
- * For production, replace with your approved WhatsApp sender number.
+ * Deploy via Twilio Console → Functions → Services. Set env vars:
+ *   TWILIO_PHONE_NUMBER        — SMS sender (E.164)
+ *   ALLOWED_ORIGINS            — comma-separated list of allowed Origin headers
+ *   WHATSAPP_FROM              — optional: WhatsApp sender (defaults to sandbox)
  */
+
+const { isValidE164, sanitizeOrigin } = require(Runtime.getFunctions()['twilio-function.helpers'].path);
 
 exports.handler = function (context, event, callback) {
   const response = new Twilio.Response();
 
-  // ── CORS headers so the React app (GitHub Pages) can call this ──
+  const allowedOrigins = (context.ALLOWED_ORIGINS || '')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const requestOrigin = event.request && event.request.headers && event.request.headers.origin;
+  const allowOrigin = sanitizeOrigin(requestOrigin, allowedOrigins);
+
   response.setHeaders({
-    'Access-Control-Allow-Origin':  '*',
+    ...(allowOrigin ? { 'Access-Control-Allow-Origin': allowOrigin, 'Vary': 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Content-Type': 'application/json',
   });
 
-  // Handle pre-flight OPTIONS request
   if (event.request && event.request.method === 'OPTIONS') {
-    response.setStatusCode(200);
+    response.setStatusCode(allowOrigin ? 200 : 403);
     response.setBody('{}');
+    return callback(null, response);
+  }
+
+  if (!allowOrigin) {
+    response.setStatusCode(403);
+    response.setBody(JSON.stringify({ error: 'Origin not allowed' }));
     return callback(null, response);
   }
 
@@ -42,13 +45,32 @@ exports.handler = function (context, event, callback) {
     return callback(null, response);
   }
 
-  const client = context.getTwilioClient();
+  if (!isValidE164(to)) {
+    response.setStatusCode(400);
+    response.setBody(JSON.stringify({ error: 'Invalid phone number format (expected E.164)' }));
+    return callback(null, response);
+  }
 
-  // WhatsApp numbers must be prefixed with "whatsapp:"
+  if (channel === 'SMS' && !context.TWILIO_PHONE_NUMBER) {
+    console.error('TWILIO_PHONE_NUMBER not configured');
+    response.setStatusCode(503);
+    response.setBody(JSON.stringify({ error: 'SMS sender not configured' }));
+    return callback(null, response);
+  }
+
+  let client;
+  try {
+    client = context.getTwilioClient();
+  } catch (err) {
+    console.error('Twilio client init failed:', err && err.message);
+    response.setStatusCode(503);
+    response.setBody(JSON.stringify({ error: 'Notification service unavailable' }));
+    return callback(null, response);
+  }
+
+  const whatsappFrom = context.WHATSAPP_FROM || 'whatsapp:+14155238886';
   const toFormatted   = channel === 'WHATSAPP' ? `whatsapp:${to}` : to;
-  const fromFormatted = channel === 'WHATSAPP'
-    ? 'whatsapp:+14155238886'   // ← Twilio sandbox number (change for production)
-    : context.TWILIO_PHONE_NUMBER || '+14155238886';
+  const fromFormatted = channel === 'WHATSAPP' ? whatsappFrom : context.TWILIO_PHONE_NUMBER;
 
   client.messages
     .create({ body: message, from: fromFormatted, to: toFormatted })
@@ -58,9 +80,9 @@ exports.handler = function (context, event, callback) {
       callback(null, response);
     })
     .catch((err) => {
-      console.error('Twilio send error:', err.message);
-      response.setStatusCode(500);
-      response.setBody(JSON.stringify({ error: err.message }));
+      console.error('Twilio send error:', err && err.message); // server-side log only
+      response.setStatusCode(502);
+      response.setBody(JSON.stringify({ error: 'Notification failed' })); // no leak to client
       callback(null, response);
     });
 };
