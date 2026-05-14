@@ -313,16 +313,14 @@ const App: React.FC = () => {
     // Add small random delay to ensure unique timestamps when creating multiple tickets quickly
     const joinedAt = Date.now() + Math.random() * 10; // Add 0-10ms random offset
 
-    // If there is capacity in the waiting room right now, the patient walks straight in.
-    // Use ticketsRef to avoid stale closures during rapid batch additions (e.g. tour).
+    // Capacity check uses the SAME helper as updateTicketStatus / getInBuildingCount
+    // to ensure both paths agree on whether a slot is available.
     const branch = BRANCHES.find(b => b.id === branchId) || BRANCHES[0];
-    const currentInBuilding = ticketsRef.current.filter(
-      t => t.branchId === branchId &&
-        (t.status === TicketStatus.IN_BUILDING ||
-         t.status === TicketStatus.ARRIVED ||
-         t.status === TicketStatus.IN_SERVICE ||
-         t.status === TicketStatus.IN_TRANSACTION),
-    ).length;
+    const currentInBuilding = countInBuilding(
+      ticketsRef.current,
+      branchId,
+      !!branch.excludeInServiceFromCapacity,
+    );
     const hasCapacity = currentInBuilding < branch.maxInBuilding;
     const initialStatus = hasCapacity ? TicketStatus.IN_BUILDING : TicketStatus.REMOTE_WAITING;
 
