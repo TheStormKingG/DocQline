@@ -168,6 +168,10 @@ export async function updateTicketInSupabase(id: string, updates: Partial<Ticket
     if (updates.auditNotes !== undefined) dbUpdates.audit_notes = updates.auditNotes;
     if (updates.waitTimeMinutes !== undefined) dbUpdates.wait_time_minutes = updates.waitTimeMinutes;
     if (updates.isNoShow !== undefined) dbUpdates.is_no_show = updates.isNoShow;
+    if (updates.eligibleForEntryAt !== undefined) dbUpdates.eligible_for_entry_at = updates.eligibleForEntryAt;
+    if (updates.enteredBuildingAt !== undefined) dbUpdates.entered_building_at = updates.enteredBuildingAt;
+    if (updates.leftBuildingAt !== undefined) dbUpdates.left_building_at = updates.leftBuildingAt;
+    if (updates.statusHistory !== undefined) dbUpdates.status_history = updates.statusHistory;
 
     const { data, error } = await supabase
       .from('tickets')
