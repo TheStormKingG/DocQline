@@ -8,11 +8,11 @@ import ManagerDashboard from './components/ManagerDashboard';
 import ProductTour from './components/ProductTour';
 import { Layout } from './components/Layout';
 import { TWILIO_FUNCTION_URL } from './config';
-import { 
-  loadTicketsFromSupabase, 
-  saveTicketToSupabase, 
-  updateTicketInSupabase, 
-  saveAllTicketsToSupabase,
+import { countInBuilding } from './utils/capacity';
+import {
+  loadTicketsFromSupabase,
+  saveTicketToSupabase,
+  updateTicketInSupabase,
   deleteTicketFromSupabase
 } from './supabase';
 
@@ -37,14 +37,22 @@ const App: React.FC = () => {
   // stale-closure bugs when the function is called rapidly (e.g. from the tour).
   const ticketsRef = useRef<Ticket[]>([]);
   useEffect(() => { ticketsRef.current = tickets; }, [tickets]);
+  // Guard against concurrent promote-loops. If another caller is already
+  // promoting, set the pending flag and let the in-flight caller pick up
+  // the next round before returning. Prevents two doctors completing
+  // simultaneously from double-promoting the same patient.
+  const isPromotingRef = useRef<boolean>(false);
+  const promotePendingRef = useRef<boolean>(false);
 
   const [currentCustomerId, setCurrentCustomerId] = useState<string | null>(null);
   const [view, setView] = useState<'customer' | 'receptionist' | 'teller' | 'manager'>('customer');
   const [selectedBranchId] = useState<string>('main-clinic');
+  const [pausedBranches, setPausedBranches] = useState<Set<string>>(new Set());
   const [userRole, setUserRole] = useState<'customer' | 'receptionist' | 'teller' | 'manager' | undefined>(undefined);
   const [tellerId, setTellerId] = useState<string>('Doctor-1');
 
-  const selectedBranch = BRANCHES.find(b => b.id === selectedBranchId) || BRANCHES[0];
+  const selectedBranchBase = BRANCHES.find(b => b.id === selectedBranchId) || BRANCHES[0];
+  const selectedBranch = { ...selectedBranchBase, isPaused: pausedBranches.has(selectedBranchBase.id) };
 
   // Helper: Add audit log entry to ticket
   const addStatusTransition = (ticket: Ticket, fromStatus: TicketStatus, toStatus: TicketStatus, triggeredBy: 'system' | 'reception' | 'teller' | 'customer', reason?: string): StatusTransition[] => {
@@ -59,21 +67,19 @@ const App: React.FC = () => {
     return [...(ticket.statusHistory || []), transition];
   };
 
-  // Helper: Count current in-building capacity
-  const getInBuildingCount = (branchId: string): number => {
-    const branchTickets = tickets.filter(t => t.branchId === branchId);
-    const inBuilding = branchTickets.filter(t => 
-      t.status === TicketStatus.IN_BUILDING
-    );
-    const inService = selectedBranch.excludeInServiceFromCapacity 
-      ? [] 
-      : branchTickets.filter(t => t.status === TicketStatus.IN_SERVICE || t.status === TicketStatus.IN_TRANSACTION);
-    return inBuilding.length + inService.length;
+  // Helper: Count current in-building capacity (delegates to utils/capacity for
+  // consistency with the addTicket capacity check).
+  const getInBuildingCount = (branchId: string, fromTickets: Ticket[] = tickets): number => {
+    return countInBuilding(fromTickets, branchId, !!selectedBranch.excludeInServiceFromCapacity);
   };
 
   // Helper: Send notification via Twilio WhatsApp / SMS
   const sendNotification = async (ticket: Ticket, message: string) => {
-    console.log(`📱 Notification → ${ticket.name} (${ticket.phone}) via ${ticket.channel}: ${message}`);
+    if (import.meta.env.DEV) {
+      console.log(`📱 Notification → ${ticket.name} (${ticket.phone}) via ${ticket.channel}: ${message}`);
+    } else {
+      console.log(`📱 Notification dispatched (ticket=${ticket.id.slice(0, 4)}…, channel=${ticket.channel})`);
+    }
 
     if (!ticket.phone) return;
 
@@ -197,46 +203,69 @@ const App: React.FC = () => {
     }
   };
 
-  // Helper: Promote next remote customer to eligible for entry
+  // Helper: Promote as many remote customers as capacity allows. Reads from
+  // ticketsRef.current (not closure) so back-to-back capacity-freeing events
+  // don't double-promote the same patient or miss a slot.
   const promoteNextRemoteCustomer = async (branchId: string) => {
-    const branchTickets = tickets.filter(t => t.branchId === branchId);
-    const remoteWaiting = branchTickets
-      .filter(t => t.status === TicketStatus.REMOTE_WAITING || t.status === TicketStatus.WAITING)
-      .sort((a, b) => a.queueNumber - b.queueNumber);
-    
-    if (remoteWaiting.length > 0) {
-      const nextCustomer = remoteWaiting[0];
-      const currentCount = getInBuildingCount(branchId);
-      const maxCapacity = selectedBranch.maxInBuilding; // Should be 10
-      
-      // Only promote if there's space (when someone moves from position #10 to #9, or leaves)
-      // The customer being promoted will become position #10 in the building
-      if (currentCount < maxCapacity) {
-        // Update status to ELIGIBLE_FOR_ENTRY
-        const updates: Partial<Ticket> = {
-          status: TicketStatus.ELIGIBLE_FOR_ENTRY,
-          eligibleForEntryAt: Date.now(),
-          statusHistory: addStatusTransition(
+    if (isPromotingRef.current) {
+      // Another loop is in flight; ask it to re-check after it finishes.
+      promotePendingRef.current = true;
+      return;
+    }
+    isPromotingRef.current = true;
+    try {
+      do {
+        promotePendingRef.current = false;
+        const maxCapacity = selectedBranch.maxInBuilding;
+
+        // Local working copy that mirrors the ref so we can apply pending promotions
+        // before the next iteration sees the same stale snapshot.
+        let working = ticketsRef.current.slice();
+        let promoted = false;
+
+        while (true) {
+          const currentCount = countInBuilding(working, branchId, !!selectedBranch.excludeInServiceFromCapacity);
+          if (currentCount >= maxCapacity) break;
+
+          const remoteWaiting = working
+            .filter(t => t.branchId === branchId)
+            .filter(t => t.status === TicketStatus.REMOTE_WAITING || t.status === TicketStatus.WAITING)
+            .sort((a, b) => a.queueNumber - b.queueNumber);
+          if (remoteWaiting.length === 0) break;
+
+          const nextCustomer = remoteWaiting[0];
+          const updates: Partial<Ticket> = {
+            status: TicketStatus.ELIGIBLE_FOR_ENTRY,
+            eligibleForEntryAt: Date.now(),
+            statusHistory: addStatusTransition(
+              nextCustomer,
+              nextCustomer.status,
+              TicketStatus.ELIGIBLE_FOR_ENTRY,
+              'system',
+              'Promoted to position #10 - eligible for entry',
+            ),
+          };
+
+          await updateTicketInSupabase(nextCustomer.id, updates);
+
+          working = working.map(t => (t.id === nextCustomer.id ? { ...t, ...updates } : t));
+          ticketsRef.current = working;
+          promoted = true;
+
+          setTickets(prev => prev.map(t => (t.id === nextCustomer.id ? { ...t, ...updates } : t)));
+
+          await sendNotification(
             nextCustomer,
-            nextCustomer.status,
-            TicketStatus.ELIGIBLE_FOR_ENTRY,
-            'system',
-            'Promoted to position #10 - eligible for entry'
-          )
-        };
-        
-        await updateTicketInSupabase(nextCustomer.id, updates);
-        
-        setTickets(prev => prev.map(t => 
-          t.id === nextCustomer.id ? { ...t, ...updates } : t
-        ));
-        
-        // ── Trigger 2: Patient promoted — please enter the clinic ──
-        await sendNotification(
-          nextCustomer,
-          `🏥 ${nextCustomer.name}, it's almost your turn!\n\nPlease come to DocQline Medical reception to check in. Your number is *#${nextCustomer.queueNumber}*.\n\nYou have *${selectedBranch.gracePeriodMinutes} minutes* to arrive or your spot will be given to the next patient.`,
-        );
-      }
+            `🏥 ${nextCustomer.name}, it's almost your turn!\n\nPlease come to DocQline Medical reception to check in. Your number is *#${nextCustomer.queueNumber}*.\n\nYou have *${selectedBranch.gracePeriodMinutes} minutes* to arrive or your spot will be given to the next patient.`,
+          );
+        }
+
+        if (!promoted) {
+          console.log(`[promote] No promotion: capacity ${countInBuilding(working, branchId, !!selectedBranch.excludeInServiceFromCapacity)}/${maxCapacity}`);
+        }
+      } while (promotePendingRef.current);
+    } finally {
+      isPromotingRef.current = false;
     }
   };
 
@@ -253,21 +282,22 @@ const App: React.FC = () => {
     if (customer) setCurrentCustomerId(customer);
   }, []);
 
-  // Save tickets to Supabase when they change
+  // Mirror non-ticket UI state to localStorage. Tickets themselves are persisted
+  // per-mutation via saveTicketToSupabase / updateTicketInSupabase / deleteTicketFromSupabase.
+  // The previous bulk delete-then-insert was destructive in multi-station deployments.
   useEffect(() => {
-    if (tickets.length > 0) {
-      saveAllTicketsToSupabase(tickets);
-    }
-    
-    // Always save customer ID to localStorage for quick access
     if (currentCustomerId) {
       localStorage.setItem('queue_customer_id', currentCustomerId);
     } else {
       localStorage.removeItem('queue_customer_id');
     }
-    
     localStorage.setItem('queue_user_role', userRole || '');
-  }, [tickets, currentCustomerId, userRole, selectedBranchId]);
+  }, [currentCustomerId, userRole]);
+
+  // Local-only mirror of tickets for offline / refresh recovery (NOT a Supabase write).
+  useEffect(() => {
+    localStorage.setItem('doqline_tickets', JSON.stringify(tickets));
+  }, [tickets]);
 
   // Check grace period expiry every 30 seconds
   useEffect(() => {
@@ -303,16 +333,14 @@ const App: React.FC = () => {
     // Add small random delay to ensure unique timestamps when creating multiple tickets quickly
     const joinedAt = Date.now() + Math.random() * 10; // Add 0-10ms random offset
 
-    // If there is capacity in the waiting room right now, the patient walks straight in.
-    // Use ticketsRef to avoid stale closures during rapid batch additions (e.g. tour).
+    // Capacity check uses the SAME helper as updateTicketStatus / getInBuildingCount
+    // to ensure both paths agree on whether a slot is available.
     const branch = BRANCHES.find(b => b.id === branchId) || BRANCHES[0];
-    const currentInBuilding = ticketsRef.current.filter(
-      t => t.branchId === branchId &&
-        (t.status === TicketStatus.IN_BUILDING ||
-         t.status === TicketStatus.ARRIVED ||
-         t.status === TicketStatus.IN_SERVICE ||
-         t.status === TicketStatus.IN_TRANSACTION),
-    ).length;
+    const currentInBuilding = countInBuilding(
+      ticketsRef.current,
+      branchId,
+      !!branch.excludeInServiceFromCapacity,
+    );
     const hasCapacity = currentInBuilding < branch.maxInBuilding;
     const initialStatus = hasCapacity ? TicketStatus.IN_BUILDING : TicketStatus.REMOTE_WAITING;
 
@@ -506,12 +534,12 @@ const App: React.FC = () => {
   };
 
   const pauseQueue = () => {
-    const branch = BRANCHES.find(b => b.id === selectedBranchId);
-    if (branch) {
-      // In a real app, this would update the branch config in the database
-      branch.isPaused = !branch.isPaused;
-      setSelectedBranchId(selectedBranchId); // Trigger re-render
-    }
+    setPausedBranches(prev => {
+      const next = new Set(prev);
+      if (next.has(selectedBranchId)) next.delete(selectedBranchId);
+      else next.add(selectedBranchId);
+      return next;
+    });
   };
 
   const flagNoShow = async (id: string) => {
@@ -625,7 +653,7 @@ const App: React.FC = () => {
       <Layout view={view} setView={setView} resetAll={resetAll} userRole={userRole} branchName={selectedBranch.name}>
         {view === 'customer' && (
         !currentTicket ? (
-            <CustomerJoin branches={BRANCHES.filter(b => !b.isPaused)} onJoin={addTicket} />
+            <CustomerJoin branches={BRANCHES.filter(b => !pausedBranches.has(b.id))} onJoin={addTicket} />
         ) : (
             <CustomerStatus 
             ticket={currentTicket} 

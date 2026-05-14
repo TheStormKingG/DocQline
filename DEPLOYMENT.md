@@ -105,3 +105,12 @@ Once deployment succeeds, your app will be live at:
 - ⏳ Secrets: Need to be added (Step 1)
 - ⏳ Pages: Need to be enabled (Step 2)
 - ⏳ Deployment: Will trigger after Steps 1 & 2
+
+## Twilio function environment variables
+
+Set these in **Twilio Console → Functions → Service → Environment Variables**:
+- `TWILIO_PHONE_NUMBER` — E.164 SMS sender, e.g. `+15555550123`
+- `ALLOWED_ORIGINS` — comma-separated list of origins permitted to call the function. E.g. `https://your-app.github.io,http://localhost:5173`
+- `WHATSAPP_FROM` (optional) — defaults to Twilio sandbox `whatsapp:+14155238886`
+
+If `ALLOWED_ORIGINS` is empty, the function will reject all browser callers with 403.

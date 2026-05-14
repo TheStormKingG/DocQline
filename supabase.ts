@@ -38,7 +38,7 @@ function ticketToDbFormat(ticket: Ticket): any {
     bumped_at: ticket.bumpedAt,
     feedback_stars: ticket.feedbackStars,
     audit_notes: ticket.auditNotes,
-    status_history: ticket.statusHistory ? JSON.stringify(ticket.statusHistory) : null,
+    status_history: ticket.statusHistory ?? null,
     wait_time_minutes: ticket.waitTimeMinutes,
     is_no_show: ticket.isNoShow,
   };
@@ -168,6 +168,10 @@ export async function updateTicketInSupabase(id: string, updates: Partial<Ticket
     if (updates.auditNotes !== undefined) dbUpdates.audit_notes = updates.auditNotes;
     if (updates.waitTimeMinutes !== undefined) dbUpdates.wait_time_minutes = updates.waitTimeMinutes;
     if (updates.isNoShow !== undefined) dbUpdates.is_no_show = updates.isNoShow;
+    if (updates.eligibleForEntryAt !== undefined) dbUpdates.eligible_for_entry_at = updates.eligibleForEntryAt;
+    if (updates.enteredBuildingAt !== undefined) dbUpdates.entered_building_at = updates.enteredBuildingAt;
+    if (updates.leftBuildingAt !== undefined) dbUpdates.left_building_at = updates.leftBuildingAt;
+    if (updates.statusHistory !== undefined) dbUpdates.status_history = updates.statusHistory;
 
     const { data, error } = await supabase
       .from('tickets')
@@ -220,7 +224,10 @@ export async function deleteTicketFromSupabase(id: string): Promise<void> {
 }
 
 /**
- * Save all tickets to Supabase (for bulk operations)
+ * @deprecated DO NOT CALL from app code. This performs delete-all-then-insert-all,
+ * which is destructive in multi-station deployments. Use saveTicketToSupabase /
+ * updateTicketInSupabase / deleteTicketFromSupabase per-row instead. Kept only
+ * for one-off admin scripts; will be removed in a future release.
  */
 export async function saveAllTicketsToSupabase(tickets: Ticket[]): Promise<void> {
   if (!supabase) {
