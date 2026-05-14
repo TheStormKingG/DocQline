@@ -8,11 +8,10 @@ import ManagerDashboard from './components/ManagerDashboard';
 import ProductTour from './components/ProductTour';
 import { Layout } from './components/Layout';
 import { TWILIO_FUNCTION_URL } from './config';
-import { 
-  loadTicketsFromSupabase, 
-  saveTicketToSupabase, 
-  updateTicketInSupabase, 
-  saveAllTicketsToSupabase,
+import {
+  loadTicketsFromSupabase,
+  saveTicketToSupabase,
+  updateTicketInSupabase,
   deleteTicketFromSupabase
 } from './supabase';
 
@@ -255,21 +254,22 @@ const App: React.FC = () => {
     if (customer) setCurrentCustomerId(customer);
   }, []);
 
-  // Save tickets to Supabase when they change
+  // Mirror non-ticket UI state to localStorage. Tickets themselves are persisted
+  // per-mutation via saveTicketToSupabase / updateTicketInSupabase / deleteTicketFromSupabase.
+  // The previous bulk delete-then-insert was destructive in multi-station deployments.
   useEffect(() => {
-    if (tickets.length > 0) {
-      saveAllTicketsToSupabase(tickets);
-    }
-    
-    // Always save customer ID to localStorage for quick access
     if (currentCustomerId) {
       localStorage.setItem('queue_customer_id', currentCustomerId);
     } else {
       localStorage.removeItem('queue_customer_id');
     }
-    
     localStorage.setItem('queue_user_role', userRole || '');
-  }, [tickets, currentCustomerId, userRole, selectedBranchId]);
+  }, [currentCustomerId, userRole]);
+
+  // Local-only mirror of tickets for offline / refresh recovery (NOT a Supabase write).
+  useEffect(() => {
+    localStorage.setItem('doqline_tickets', JSON.stringify(tickets));
+  }, [tickets]);
 
   // Check grace period expiry every 30 seconds
   useEffect(() => {

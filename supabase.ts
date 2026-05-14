@@ -220,7 +220,10 @@ export async function deleteTicketFromSupabase(id: string): Promise<void> {
 }
 
 /**
- * Save all tickets to Supabase (for bulk operations)
+ * @deprecated DO NOT CALL from app code. This performs delete-all-then-insert-all,
+ * which is destructive in multi-station deployments. Use saveTicketToSupabase /
+ * updateTicketInSupabase / deleteTicketFromSupabase per-row instead. Kept only
+ * for one-off admin scripts; will be removed in a future release.
  */
 export async function saveAllTicketsToSupabase(tickets: Ticket[]): Promise<void> {
   if (!supabase) {
