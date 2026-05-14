@@ -349,7 +349,6 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Doctors and staff see the current patient, their visit reason, and a live consultation timer.',
       placement: 'bottom',
       view: 'teller',
-      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('teller');
         await new Promise(resolve => setTimeout(resolve, 300));
