@@ -38,7 +38,7 @@ function ticketToDbFormat(ticket: Ticket): any {
     bumped_at: ticket.bumpedAt,
     feedback_stars: ticket.feedbackStars,
     audit_notes: ticket.auditNotes,
-    status_history: ticket.statusHistory ? JSON.stringify(ticket.statusHistory) : null,
+    status_history: ticket.statusHistory ?? null,
     wait_time_minutes: ticket.waitTimeMinutes,
     is_no_show: ticket.isNoShow,
   };
