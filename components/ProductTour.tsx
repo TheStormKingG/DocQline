@@ -552,6 +552,10 @@ const ProductTour: React.FC<ProductTourProps> = ({
                 );
                 if (ticket) onRemoveTicket(ticket.id);
                 if (onSetCurrentCustomer) onSetCurrentCustomer(null);
+                // Reset the in-component tour-customer tracker so the
+                // "set current customer when Demo Patient appears" useEffect
+                // can re-fire if the user navigates forward again.
+                setTourCustomerId(null);
               } else if (action.type === 'create_multiple_tickets' && onRemoveTicket) {
                 const customerTickets = currentTickets.filter(t =>
                   t.name.startsWith('Patient ') && /^Patient \d+$/.test(t.name)
