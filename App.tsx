@@ -69,7 +69,11 @@ const App: React.FC = () => {
 
   // Helper: Send notification via Twilio WhatsApp / SMS
   const sendNotification = async (ticket: Ticket, message: string) => {
-    console.log(`📱 Notification → ${ticket.name} (${ticket.phone}) via ${ticket.channel}: ${message}`);
+    if (import.meta.env.DEV) {
+      console.log(`📱 Notification → ${ticket.name} (${ticket.phone}) via ${ticket.channel}: ${message}`);
+    } else {
+      console.log(`📱 Notification dispatched (ticket=${ticket.id.slice(0, 4)}…, channel=${ticket.channel})`);
+    }
 
     if (!ticket.phone) return;
 
