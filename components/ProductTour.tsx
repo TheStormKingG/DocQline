@@ -11,6 +11,10 @@ interface TourStep {
   action?: (trackAction: (action: { type: string; data: any; undo: () => Promise<void> }) => void) => Promise<void> | void; // Action to perform before showing this step
   waitForAction?: boolean; // Whether to wait for action to complete
   undoAction?: () => Promise<void> | void; // Action to undo this step
+  // If true, the action will be re-run when navigating BACKWARD to this step.
+  // Use only for actions that are idempotent (e.g. setting current customer,
+  // switching view). NOT for actions that create or mutate tickets.
+  replayOnBackward?: boolean;
 }
 
 const TOUR_STEPS: TourStep[] = [
@@ -159,6 +163,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Patients enter their name, phone number, and visit reason to join the queue and receive a token.',
       placement: 'bottom',
       view: 'customer',
+      replayOnBackward: true,
       action: async (trackAction) => {
         // Ensure we're in customer view and no customer is selected
         if (onSetView) onSetView('customer');
@@ -202,6 +207,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Patients can see how many people are ahead and their estimated wait time in real time.',
       placement: 'bottom',
       view: 'customer',
+      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('customer');
         await new Promise(resolve => setTimeout(resolve, 200));
@@ -215,6 +221,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Reception staff see who is in the waiting room, who is pre-arrival, and who is currently in consultation.',
       placement: 'bottom',
       view: 'receptionist',
+      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('receptionist');
         await new Promise(resolve => setTimeout(resolve, 200));
@@ -319,6 +326,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'You have been called to check in at reception! You have 10 minutes to confirm your arrival before being moved back in the queue.',
       placement: 'bottom',
       view: 'customer',
+      replayOnBackward: true,
       action: async (trackAction) => {
         // Find customer #11 and promote them
         if (onUpdateStatus && onSetCurrentCustomer && tickets.length > 0) {
@@ -361,6 +369,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Doctors and staff see the current patient, their visit reason, and a live consultation timer.',
       placement: 'bottom',
       view: 'teller',
+      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('teller');
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -405,6 +414,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Managers and admins can monitor queue performance, patient volume, and peak periods for the clinic.',
       placement: 'bottom',
       view: 'manager',
+      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('manager');
         await new Promise(resolve => setTimeout(resolve, 400));
@@ -440,6 +450,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'Switch to the Data tab to drill down into any specific day — total patients, wait times, and no-shows.',
       placement: 'bottom',
       view: 'manager',
+      replayOnBackward: true,
       action: async (trackAction) => {
         // Click the Data tab button to switch views
         const dataTabButton = document.querySelector('[data-tour="manager-data-tab"]') as HTMLButtonElement;
@@ -466,6 +477,7 @@ const ProductTour: React.FC<ProductTourProps> = ({
       content: 'That\'s the full clinic queue workflow! You can now check in as a patient, or explore any view using the navigation above.',
       placement: 'bottom',
       view: 'customer',
+      replayOnBackward: true,
       action: async (trackAction) => {
         if (onSetView) onSetView('customer');
         if (onSetCurrentCustomer) onSetCurrentCustomer(null);
@@ -538,8 +550,9 @@ const ProductTour: React.FC<ProductTourProps> = ({
         await new Promise(resolve => setTimeout(resolve, 200));
       }
 
-      // Execute action (Task 2.3 will allow this on backward nav too)
-      if (step.action && !isBackward) {
+      // Execute action. Forward nav always runs it. Backward nav re-runs only
+      // for steps explicitly marked replayOnBackward (idempotent actions).
+      if (step.action && (!isBackward || step.replayOnBackward)) {
         try {
           const stepActions: Array<{ type: string; data: any; undo: () => Promise<void> }> = [];
           const getLatestTickets = () => tickets;
