@@ -41,10 +41,12 @@ const App: React.FC = () => {
   const [currentCustomerId, setCurrentCustomerId] = useState<string | null>(null);
   const [view, setView] = useState<'customer' | 'receptionist' | 'teller' | 'manager'>('customer');
   const [selectedBranchId] = useState<string>('main-clinic');
+  const [pausedBranches, setPausedBranches] = useState<Set<string>>(new Set());
   const [userRole, setUserRole] = useState<'customer' | 'receptionist' | 'teller' | 'manager' | undefined>(undefined);
   const [tellerId, setTellerId] = useState<string>('Doctor-1');
 
-  const selectedBranch = BRANCHES.find(b => b.id === selectedBranchId) || BRANCHES[0];
+  const selectedBranchBase = BRANCHES.find(b => b.id === selectedBranchId) || BRANCHES[0];
+  const selectedBranch = { ...selectedBranchBase, isPaused: pausedBranches.has(selectedBranchBase.id) };
 
   // Helper: Add audit log entry to ticket
   const addStatusTransition = (ticket: Ticket, fromStatus: TicketStatus, toStatus: TicketStatus, triggeredBy: 'system' | 'reception' | 'teller' | 'customer', reason?: string): StatusTransition[] => {
@@ -506,12 +508,12 @@ const App: React.FC = () => {
   };
 
   const pauseQueue = () => {
-    const branch = BRANCHES.find(b => b.id === selectedBranchId);
-    if (branch) {
-      // In a real app, this would update the branch config in the database
-      branch.isPaused = !branch.isPaused;
-      setSelectedBranchId(selectedBranchId); // Trigger re-render
-    }
+    setPausedBranches(prev => {
+      const next = new Set(prev);
+      if (next.has(selectedBranchId)) next.delete(selectedBranchId);
+      else next.add(selectedBranchId);
+      return next;
+    });
   };
 
   const flagNoShow = async (id: string) => {
@@ -625,7 +627,7 @@ const App: React.FC = () => {
       <Layout view={view} setView={setView} resetAll={resetAll} userRole={userRole} branchName={selectedBranch.name}>
         {view === 'customer' && (
         !currentTicket ? (
-            <CustomerJoin branches={BRANCHES.filter(b => !b.isPaused)} onJoin={addTicket} />
+            <CustomerJoin branches={BRANCHES.filter(b => !pausedBranches.has(b.id))} onJoin={addTicket} />
         ) : (
             <CustomerStatus 
             ticket={currentTicket} 
